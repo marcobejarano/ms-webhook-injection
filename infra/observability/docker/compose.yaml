@@ -1,0 +1,121 @@
+services:
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.150.1
+    container_name: otel-collector
+    command: ["--config=/etc/otel/collector.yml"]
+    ports:
+      - "4317:4317"   # OTLP gRPC endpoint
+      - "4318:4318"   # OTLP HTTP endpoint (optional)
+      - "8889:8889"   # Prometheus metrics (changed from 8888)
+    volumes:
+      - ../otel/collector.yaml:/etc/otel/collector.yaml
+    networks:
+      - observability_network
+    # No healthcheck available (distroless image)
+    restart: always
+
+  tempo:
+    image: grafana/tempo:2.10.4
+    container_name: tempo
+    command: [ "-config.file=/etc/tempo.yaml" ]
+    volumes:
+      - ../tempo/tempo.yaml:/etc/tempo.yaml
+    ports:
+      - "3200:3200"   # HTTP API
+    networks:
+      - observability_network
+    # No healthcheck available (distroless image)
+
+  prometheus:
+    image: prom/prometheus:v3.11.2
+    container_name: prometheus
+    ports:
+      - "9090:9090"
+    volumes:
+      - ../prometheus/prometheus.yaml:/etc/prometheus/prometheus.yml
+      - prometheus-data:/prometheus
+    networks:
+      - observability_network
+    depends_on:
+      - otel-collector
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:9090/-/healthy"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+      start_interval: 2s 
+
+  loki:
+    image: grafana/loki:3.7.1
+    container_name: loki
+    ports:
+      - "3100:3100"
+    command: ["-config.file=/etc/loki.yaml"]
+    volumes:
+      - ../loki/loki.yaml:/etc/loki.yaml
+      - loki-data:/loki
+    networks:
+      - observability_network
+    # No healthcheck available (distroless image)
+
+  alertmanager:
+    image: prom/alertmanager:v0.32.0
+    container_name: alertmanager
+    ports:
+      - "9093:9093"
+    volumes:
+      - ../alertmanager/alertmanager.yaml:/etc/alertmanager/config.yaml
+    networks:
+      - observability_network
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "http://localhost:9093"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+      start_interval: 2s 
+
+  grafana:
+    image: grafana/grafana:13.1.0-24320339380
+    container_name: grafana
+    ports:
+      - "3000:3000"
+    volumes:
+      # Provisioning YAMLs
+      - ../grafana/provisioning:/etc/grafana/provisioning
+      # Actual dashboards go here (JSON files)
+      - ../grafana/dashboards:/var/lib/grafana/dashboards
+      # Persistent Grafana data (DB, plugins, etc.)
+      - grafana-storage:/var/lib/grafana
+    networks:
+      - observability_network
+    depends_on:
+      tempo:
+        condition: service_started
+      prometheus:
+        condition: service_healthy
+      loki:
+        condition: service_started
+      alertmanager:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:3000/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+      start_interval: 2s 
+
+networks:
+  observability_network:
+    driver: bridge
+    name: observability_network
+
+volumes:
+  prometheus-data:
+    name: prometheus-data
+  loki-data:
+    name: loki-data
+  grafana-storage:
+    name: grafana-storage
